@@ -17,3 +17,9 @@ class RunState(StrEnum):
 class Verdict(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+
+
+class RelabelStatus(StrEnum):
+    CARRYOVER = "carryover"
+    REJUDGED = "rejudged"
+    PENDING = "pending"

@@ -6,7 +6,7 @@
 
 ```text
 ├── backend/                   构建 FastAPI 服务和后台计算进程
-│   ├── migrations/            PostgreSQL 建表脚本，定义用户、数据集、计算任务和审核记录
+│   ├── migrations/            PostgreSQL 建表脚本，定义用户、数据集、计算任务、审核记录和换签对照
 │   ├── scripts/               装载演示账号和样本数据
 │   │   └── seed_demo.py       创建演示用户并导入本项目的样本批次
 │   ├── src/                   API 和后台任务共用的 Python 源码
@@ -15,6 +15,7 @@
 │   │   ├── domain/            纸灯罩折叠几何打样选样的输入约束、算法和样本生成逻辑
 │   │   │   ├── contract.py    定义观测字段、取值范围和计算参数
 │   │   │   ├── algorithm.py   实现OPTICS 可达性密度聚类
+│   │   │   ├── relabel.py     换签对照的沿用、改判、待核判定
 │   │   │   └── fixture.py     生成演示用的合成观测数据
 │   │   ├── models/            读写 PostgreSQL 中的用户、数据集、任务和审计记录
 │   │   ├── routes/            提供登录、数据集导入、任务查询和结果审核接口
@@ -79,6 +80,20 @@ curl --fail http://127.0.0.1:18311/api/auth/login \
 
 检查容量为 0、5、覆盖全部候选时的装架变化，核对两个及以上家族至少各一件有参考样可供带去，并用不可能的几何尺寸验证失败记录。
 
+## 换签对照交接
+
+同批纸样换签重导后编号乱序，聚类的留出划分随编号变化，已批纸样可能被改判或需复测。换签对照把原批、换签批和每张的凭据绑定，回读每张纸样沿用、改判还是待核。
+
+1. 分析员把换签批按新名称经 `POST /api/lantern-paper-fold-profiles` 导入（编号变化即内容变化，会得到新批次 ID）。
+2. 原批须已有审核 `approve` 的成功运行。分析员向 `POST /api/relabel-maps` 提交 `original_dataset_id`、`relabeled_dataset_id`、`original_run_id` 和每张的 `{new_id, old_id, credential}`。
+3. 凭据是换签时打在新标签上的唯一编码（8–96 位字母数字及 `._:-`）。服务侧比对新旧两行的全部量测字段证实同一纸样后才允许沿用旧家族；指纹不符记为待核。凭据在对照内唯一，两张同尺寸纸样不得共用一个凭据，同一原号最多换出一个新号，违反即整单拒收（422）。
+4. `GET /api/relabel-maps/{id}` 回读汇总，`GET /api/relabel-maps/{id}/entries?status=pending` 逐张回读。沿用项按旧审批放行（`released_under_original_approval`），改判与待核一律暂扣（`withheld`）。待核仅暂扣对应纸样，其余先放行；需要整批暂扣的下游可自行检查 `summary.pending`。
+5. 未绑定凭据的新样：换签批已有成功运行时记为改判，否则记为待核；两者都不能借旧审批放行。换签批自身的运行仍须独立审核才能发布。
+6. 同一对照重复提交返回同一对照 ID，不重复写入，3 秒内完成；同批对提交不同条目返回 409。
+7. 旧回执按原号查：`GET /api/relabel-maps/{id}/receipts/{old_id}` 返回原判定、审核结论和换签去向；原运行的发布接口不受影响。
+
+创建对照限 analyst 角色，回读与回执查询对全部登录角色开放，创建会写入审计。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
@@ -99,6 +114,7 @@ curl --fail http://127.0.0.1:18311/api/auth/login \
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/tests/` 覆盖换签对照的沿用、改判、待核判定、幂等重跑和放行规则，在 `backend/` 下以 `python3 -m pytest tests` 运行。
 
 本地开发使用 Python 3.11.2，容器构建时验证补丁版本。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 
